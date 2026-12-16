@@ -44,7 +44,7 @@ import type {
   Segment,
   SegmentStatus,
 } from './expand.ts';
-import { cleanSubpath, createPathMapper } from './material-plan.ts';
+import { cleanSubpath, createPathMapper, placedDestsOf } from './material-plan.ts';
 import type { FileRole, MaterialView } from './material-plan.ts';
 import { normalizeText } from './recipe.ts';
 import {
@@ -85,6 +85,8 @@ export interface ManifestSegment {
   material?: MaterialId;
   /** Working-directory output: posix path relative to the directory (when something is placed). */
   dest?: string;
+  /** Extra skill destinations for a combined target. */
+  additionalDests?: string[];
   /** UTF-8 bytes of this segment's text (0 when not rendered). */
   bytes: number;
   warnings: InflateWarning[];
@@ -185,6 +187,8 @@ interface Env {
   content: PlanContent;
   /** abs → path printed in the document (identity without a working directory). */
   pathOf: (abs: string) => string;
+  /** Other installations of a file or folder inside a placed skill. */
+  alternatePaths: (path: string) => string[];
   /** ctxman: link targets with `pathOf` applied. */
   targets: Readonly<Record<string, EntryRef | null>>;
   /** The phrase for the directory instructions run from: 'the project root' (v1) or 'this directory'. */
@@ -215,7 +219,9 @@ function placedView(seg: ItemSegment, env: Env): MaterialView | undefined {
  * placed, absolute for what is not), a plain code span in the single document.
  */
 function pathRef(env: Env, path: string, folder = false): string {
-  return env.dir === undefined ? inlineCode(path) : pathLink(path, { folder });
+  return env.dir === undefined
+    ? inlineCode(path)
+    : [path, ...env.alternatePaths(path)].map((p) => pathLink(p, { folder })).join(' or ');
 }
 
 // ---------------------------------------------------------------- bodies shared by both outputs
@@ -230,6 +236,7 @@ interface BodyArgs {
   options: Partial<InflateOptions>;
   files: ReadonlyMap<string, string>;
   targets: Readonly<Record<string, EntryRef | null>>;
+  alternatePaths: Env['alternatePaths'];
   /** Segment key of the item the file belongs to (`unresolved-link` warnings are filed under it). */
   key: string;
   warnings: InflateWarning[];
@@ -257,6 +264,7 @@ function renderBody(a: BodyArgs): string {
       fromRel: a.fromRel,
       files: a.files,
       targets: a.targets,
+      alternatePaths: a.alternatePaths,
       onUnresolved: (destination, reason) => {
         a.warnings.push({
           code: 'unresolved-link',
@@ -306,6 +314,7 @@ function okfBody(seg: ItemSegment, ic: ItemContent, level: number, env: Env): st
       options,
       files,
       targets,
+      alternatePaths: env.alternatePaths,
       key: seg.key,
       warnings: env.warnings,
     });
@@ -380,6 +389,7 @@ function skillInlineBody(seg: ItemSegment, ic: ItemContent, level: number, env: 
         options,
         files,
         targets: env.targets,
+        alternatePaths: env.alternatePaths,
         key: seg.key,
         warnings: env.warnings,
       }),
@@ -397,12 +407,13 @@ function skillInlineBody(seg: ItemSegment, ic: ItemContent, level: number, env: 
   return out;
 }
 
-/** The shell block that copies (or symlinks) a local skill into the harness skills directory (not placed). */
+/** The shell block that copies (or symlinks) a local skill into the target skills directories. */
 function skillInstallBody(seg: ItemSegment, ic: ItemContent, env: Env): string[] {
-  const dest = `${env.target.skillsDir}/${seg.slug}`;
+  const dirs = env.target.skillsDirs;
+  const command = seg.options.symlink === true ? 'ln -s' : 'cp -R';
   const lines = [
-    `mkdir -p ${shQuote(env.target.skillsDir)}`,
-    `${seg.options.symlink === true ? 'ln -s' : 'cp -R'} ${shQuote(ic.rootAbs)} ${shQuote(dest)}`,
+    `mkdir -p ${dirs.map(shQuote).join(' ')}`,
+    ...dirs.map((dir) => `${command} ${shQuote(ic.rootAbs)} ${shQuote(`${dir}/${seg.slug}`)}`),
   ];
   return [`Install this skill into the project (run from ${env.root}):`, shBlock(lines)];
 }
@@ -462,39 +473,40 @@ function installCommands(
 ): string[] {
   const subpath = cleanSubpath(ref.subpath);
   const archive = classifyRemoteUri(ref.uri) === 'archive';
-  const skills = env.target.skillsDir;
+  const [skills, ...otherSkills] = env.target.skillsDirs;
   const n = seg.slug;
   const tmp = `.ctxman/tmp/${n}`;
   const dest = `${skills}/${ref.skillName ?? n}`;
   const q = shQuote;
+  const destinations = [dest, ...otherSkills.map((dir) => `${dir}/${ref.skillName ?? n}`)];
+  const mkdir = `mkdir -p ${env.target.skillsDirs.map(q).join(' ')}`;
+  const copies = (from: string): string[] =>
+    destinations.map((path) => `cp -R ${q(from)} ${q(path)}`);
   let lines: string[];
   if (!archive) {
     lines =
-      subpath === ''
-        ? [
-            `mkdir -p ${q(skills)}`,
-            `git clone --depth 1 ${q(ref.uri)} ${q(dest)}`,
-            `rm -rf ${q(`${dest}/.git`)}`,
-          ]
+      subpath === '' && destinations.length === 1
+        ? [mkdir, `git clone --depth 1 ${q(ref.uri)} ${q(dest)}`, `rm -rf ${q(`${dest}/.git`)}`]
         : [
-            `mkdir -p ${q(skills)} .ctxman/tmp`,
+            `${mkdir} .ctxman/tmp`,
             `git clone --depth 1 ${q(ref.uri)} ${q(tmp)}`,
-            `cp -R ${q(`${tmp}/${subpath}`)} ${q(dest)}`,
+            ...(subpath === '' ? [`rm -rf ${q(`${tmp}/.git`)}`] : []),
+            ...copies(subpath === '' ? tmp : `${tmp}/${subpath}`),
             `rm -rf ${q(tmp)}`,
           ];
   } else {
     const zip = /\.zip$/i.test(new URL(ref.uri).pathname);
     const file = `${tmp}.${zip ? 'zip' : 'tgz'}`;
     lines = [
-      `mkdir -p ${q(skills)} ${q(tmp)}`,
+      `${mkdir} ${q(tmp)}`,
       `curl -fsSL ${q(ref.uri)} -o ${q(file)}`,
       zip ? `unzip -q ${q(file)} -d ${q(tmp)}` : `tar -xzf ${q(file)} -C ${q(tmp)}`,
-      `cp -R ${q(subpath === '' ? tmp : `${tmp}/${subpath}`)} ${q(dest)}`,
+      ...copies(subpath === '' ? tmp : `${tmp}/${subpath}`),
       `rm -rf ${q(tmp)} ${q(file)}`,
     ];
   }
   const out = [
-    `Install this skill into ${inlineCode(`${dest}/`)} (run from ${env.root}):`,
+    `Install this skill into ${destinations.map((path) => inlineCode(`${path}/`)).join(' and ')} (run from ${env.root}):`,
     shBlock(lines),
   ];
   if (archive) {
@@ -528,9 +540,16 @@ function renderItem(seg: ItemSegment, env: Env): string {
     headingText(c.level, seg.title),
     ...(env.dir === undefined ? documentItem(c) : directoryItem(c)),
   ];
-  const failed = env.dir?.output.materials[seg.key];
-  if (failed?.state === 'failed') {
-    parts.push(`Not placed in this directory: ${failed.reason ?? 'the step failed'}.`);
+  const view = env.dir?.output.materials[seg.key];
+  if (view?.state === 'failed') {
+    parts.push(`Not placed in this directory: ${view.reason ?? 'the step failed'}.`);
+  } else if (view?.reason !== undefined) {
+    parts.push(
+      `Some skill placements failed.\n\n${view.reason
+        .split('\n')
+        .map((reason) => `- ${reason}`)
+        .join('\n')}`,
+    );
   }
   return parts.join('\n\n');
 }
@@ -581,6 +600,7 @@ function infoBody(c: ItemCtx): string {
     fromRel: '',
     files: new Map(),
     targets: env.targets,
+    alternatePaths: env.alternatePaths,
     onUnresolved: (destination, reason) => {
       if (reason !== 'no-entry' && reason !== 'malformed') return;
       env.warnings.push({
@@ -609,6 +629,7 @@ function snippetItem(c: ItemCtx): string[] {
       fromRel: '',
       files: new Map(),
       targets: env.targets,
+      alternatePaths: env.alternatePaths,
       onUnresolved: (destination, reason) => {
         if (reason !== 'no-entry' && reason !== 'malformed') return;
         env.warnings.push({
@@ -833,7 +854,13 @@ function directoryItem(c: ItemCtx): string[] {
         if (flag(options, 'eager')) {
           return withPointer(
             seg,
-            pointerLine(seg, env.target.eagerClause(env.pathOf(ic.entryAbs))),
+            pointerLine(
+              seg,
+              env.target.eagerClause(
+                env.pathOf(ic.entryAbs),
+                ...env.alternatePaths(env.pathOf(ic.entryAbs)),
+              ),
+            ),
           );
         }
         // The harness discovers a placed skill; the facts line links its SKILL.md.
@@ -1064,10 +1091,14 @@ function directoryMap(dir: DirEnv, target: TargetDef): string {
       placed.filter((v) => v.kind === ds),
     );
   }
-  group(
-    `${target.skillsDir}/`,
-    placed.filter((v) => isSkillKind(v.kind)),
-  );
+  for (const dir of target.skillsDirs) {
+    group(
+      `${dir}/`,
+      placed.filter(
+        (v) => isSkillKind(v.kind) && placedDestsOf(v).some((path) => path.startsWith(`${dir}/`)),
+      ),
+    );
+  }
   const note = whereToWork(dir);
   return [
     headingText(2, 'Working directory map'),
@@ -1252,7 +1283,11 @@ function skillsSection(dir: DirEnv, env: Env): string {
             view.kind === 'skill'
               ? `${view.material === 'copy' ? 'copy of' : 'symlink to'} the ctxman skill`
               : `${placementWord(view)} from ${inlineCode(view.uri ?? '')}${subpathOf(view)}`;
-          return `- ${pathLink(view.dest ?? '', { folder: true })} · **${view.title}** · ${how}${ownerPart(view)}${dashed(view.description)}`;
+          return `- ${placedDestsOf(view)
+            .map((dest) => pathLink(dest, { folder: true }))
+            .join(
+              ' or ',
+            )} · **${view.title}** · ${how}${ownerPart(view)}${dashed(view.description)}`;
         })
         .join('\n'),
     );
@@ -1297,6 +1332,19 @@ export function renderPlan(
   const output = ctx.output;
   const target = TARGETS[output?.target ?? recipe.target];
   const pathOf = output === undefined ? identity : createPathMapper(output.materials);
+  const alternateRoots = new Map<string, readonly string[]>();
+  for (const view of Object.values(output?.materials ?? {})) {
+    const [dest, ...alternates] = placedDestsOf(view);
+    if (dest !== undefined && alternates.length > 0) alternateRoots.set(dest, alternates);
+  }
+  const alternatePaths = (path: string): string[] => {
+    for (const [dest, alternates] of alternateRoots) {
+      if (path === dest || path.startsWith(`${dest}/`)) {
+        return alternates.map((other) => other + path.slice(dest.length));
+      }
+    }
+    return [];
+  };
   const primaryView = output?.primary == null ? undefined : output.materials[output.primary];
   const dirEnv: DirEnv | undefined =
     output === undefined
@@ -1310,6 +1358,7 @@ export function renderPlan(
     target,
     content,
     pathOf,
+    alternatePaths,
     targets:
       output === undefined
         ? content.targets
@@ -1428,6 +1477,7 @@ export function renderPlan(
       if (view !== undefined) {
         entry.material = view.material;
         if (view.dest !== null) entry.dest = view.dest;
+        if (view.additionalDests !== undefined) entry.additionalDests = view.additionalDests;
       }
     }
     return entry;

@@ -126,7 +126,12 @@ describe('FORM_FIELDS / visibleFields', () => {
       preamble: 'markdown',
     });
     const target = FORM_FIELDS.recipe.find((f) => f.id === 'target');
-    expect(target?.options?.map((o) => o.label)).toEqual(['Claude Code', 'Codex', 'Generic agent']);
+    expect(target?.options?.map((o) => o.label)).toEqual([
+      'Claude Code',
+      'Codex',
+      'Codex + Claude',
+      'Generic agent',
+    ]);
     const layout = FORM_FIELDS.recipe.find((f) => f.id === 'layout');
     expect(layout?.options?.map((o) => o.label)).toEqual(['Grouped', 'Flat']);
   });

@@ -20,7 +20,7 @@ import {
   familyOf,
   isContextStub,
   isEditEligible,
-  materialDest,
+  materialDests,
 } from './catalog.ts';
 import type { InflateTarget, ItemKind, MaterialId, ModeFamily } from './catalog.ts';
 import type { ExpandedPlan, InflateWarning, ItemSegment } from './expand.ts';
@@ -142,6 +142,8 @@ export interface MaterialView {
   description: string;
   /** Posix rel dest in <W>; null for 'none'. */
   dest: string | null;
+  /** Additional installs of the same skill for another harness. */
+  additionalDests?: string[];
   /** okf / skill root, local repo or local folder root (abs). */
   sourceAbs: string | null;
   uri: string | null;
@@ -168,8 +170,14 @@ export interface MaterialView {
   /** remote-skill: 'git' | 'archive' (selects the Clone / Download label); null for every other kind. */
   uriKind: 'git' | 'archive' | null;
   state: 'planned' | 'ok' | 'failed';
-  /** failed: why (shown in the document). */
+  /** Why placement failed, including partial skill installs (shown in the document). */
   reason?: string;
+}
+
+export function placedDestsOf(view: MaterialView): string[] {
+  return view.dest === null || view.state === 'failed'
+    ? []
+    : [view.dest, ...(view.additionalDests ?? [])];
 }
 
 export interface MaterialPlanInput {
@@ -430,24 +438,26 @@ export function planMaterialization(input: MaterialPlanInput): MaterialPlan {
     const worktree = material === 'worktree';
     const branch = opts.branch ?? '';
     const newBranch = opts.newBranch ?? '';
+    const [dest = null, ...additionalDests] =
+      material === 'none'
+        ? []
+        : materialDests(
+            kind,
+            seg.dataset,
+            seg.slug,
+            target,
+            ref?.subpath,
+            seg.meta.folder,
+            ref?.type === 'remote-skill' ? ref.skillName : undefined,
+          );
     const view: MaterialView = {
       key,
       kind,
       material,
       title: seg.title,
       description: seg.meta.description,
-      dest:
-        material === 'none'
-          ? null
-          : materialDest(
-              kind,
-              seg.dataset,
-              seg.slug,
-              target,
-              ref?.subpath,
-              seg.meta.folder,
-              ref?.type === 'remote-skill' ? ref.skillName : undefined,
-            ),
+      dest,
+      ...(additionalDests.length > 0 ? { additionalDests } : {}),
       sourceAbs:
         family === 'okf' || family === 'skill'
           ? (ic?.rootAbs ?? null)
@@ -470,6 +480,7 @@ export function planMaterialization(input: MaterialPlanInput): MaterialPlan {
     const demote = (code: InflateWarning['code'], message: string): void => {
       view.material = 'none';
       view.dest = null;
+      delete view.additionalDests;
       view.depth = null;
       view.branch = null;
       view.newBranch = null;
@@ -482,11 +493,11 @@ export function planMaterialization(input: MaterialPlanInput): MaterialPlan {
       warnings.push({ code, message: `${key}: ${message}; nothing placed`, key });
     };
 
-    if (material === 'none' || view.dest === null) continue;
-    const dest = view.dest;
-    const other = taken.get(dest);
-    if (other !== undefined) {
-      demote('dest-collision', `${dest} is already used by ${other}`);
+    if (dest === null) continue;
+    const destinations = placedDestsOf(view);
+    const collision = destinations.find((path) => taken.has(path));
+    if (collision !== undefined) {
+      demote('dest-collision', `${collision} is already used by ${taken.get(collision)}`);
       continue;
     }
 
@@ -562,7 +573,7 @@ export function planMaterialization(input: MaterialPlanInput): MaterialPlan {
         break;
     }
     if (view.dest === null) continue;
-    taken.set(dest, key);
+    for (const path of destinations) taken.set(path, key);
     candidates.push({ view, seg, family, uriKind });
   }
 
@@ -582,7 +593,7 @@ export function planMaterialization(input: MaterialPlanInput): MaterialPlan {
   }
 
   // 4. owned paths
-  const placedDests = candidates.map((c) => c.view.dest as string);
+  const placedDests = candidates.flatMap((c) => placedDestsOf(c.view));
   // (a recipe's deprecated `stubs.claudeMd` is ignored: no run writes CLAUDE.md)
   const stubIds = [
     { id: 'agentsMd', role: 'agents-md' },
@@ -637,6 +648,8 @@ export function planMaterialization(input: MaterialPlanInput): MaterialPlan {
   const expectFor = (path: string): 'create' | 'replace' =>
     previousAt(path) === undefined ? 'create' : 'replace';
   const group = (family: ModeFamily): Placed[] => candidates.filter((c) => c.family === family);
+  const skillStepId = (view: MaterialView, dest: string): string =>
+    `skill:${view.key}${dest === view.dest ? '' : `:${dest}`}`;
 
   for (const { view } of group('okf')) {
     const dest = view.dest as string;
@@ -666,31 +679,31 @@ export function planMaterialization(input: MaterialPlanInput): MaterialPlan {
     );
   }
   for (const { view, seg } of group('skill')) {
-    const dest = view.dest as string;
     const source = view.sourceAbs as string;
-    steps.push(
-      view.material === 'symlink'
-        ? {
-            kind: 'symlink',
-            id: `skill:${view.key}`,
-            path: dest,
-            label: `Symlink ${dest} → ${source}`,
-            expect: expectFor(dest),
-            key: view.key,
-            after: [],
-            target: source,
-          }
-        : {
-            kind: 'copyDir',
-            id: `skill:${view.key}`,
-            path: dest,
-            label: `Copy skill ${seg.slug} → ${dest}`,
-            expect: expectFor(dest),
-            key: view.key,
-            after: [],
-            from: source,
-          },
-    );
+    for (const dest of placedDestsOf(view)) {
+      const common = {
+        id: skillStepId(view, dest),
+        path: dest,
+        expect: expectFor(dest),
+        key: view.key,
+        after: [],
+      };
+      steps.push(
+        view.material === 'symlink'
+          ? {
+              ...common,
+              kind: 'symlink',
+              label: `Symlink ${dest} → ${source}`,
+              target: source,
+            }
+          : {
+              ...common,
+              kind: 'copyDir',
+              label: `Copy skill ${seg.slug} → ${dest}`,
+              from: source,
+            },
+      );
+    }
   }
   for (const { view } of [...group('local-repo'), ...group('local-folder')]) {
     const dest = view.dest as string;
@@ -777,7 +790,6 @@ export function planMaterialization(input: MaterialPlanInput): MaterialPlan {
   }
   const skills = group('remote-skill');
   for (const { view, seg, uriKind } of skills) {
-    const dest = view.dest as string;
     const uri = view.uri as string;
     const stage = `${STAGE_DIR}/${seg.slug}`;
     let last: string;
@@ -825,18 +837,20 @@ export function planMaterialization(input: MaterialPlanInput): MaterialPlan {
         format,
       });
     }
-    steps.push({
-      kind: 'placeSkill',
-      id: `skill:${view.key}`,
-      path: dest,
-      label: `Install skill → ${dest}`,
-      expect: expectFor(dest),
-      key: view.key,
-      after: [last],
-      stage,
-      subpath: view.subpath,
-      uri,
-    });
+    for (const dest of placedDestsOf(view)) {
+      steps.push({
+        kind: 'placeSkill',
+        id: skillStepId(view, dest),
+        path: dest,
+        label: `Install skill → ${dest}`,
+        expect: expectFor(dest),
+        key: view.key,
+        after: [last],
+        stage,
+        subpath: view.subpath,
+        uri,
+      });
+    }
   }
   if (skills.length > 0) {
     steps.push({
@@ -878,7 +892,7 @@ export function planMaterialization(input: MaterialPlanInput): MaterialPlan {
               placedDests,
               candidates
                 .filter((c) => c.family === 'skill' && c.view.material === 'symlink')
-                .map((c) => c.view.dest as string),
+                .flatMap((c) => placedDestsOf(c.view)),
             )
           : agentsMdText(recipe.name, contextFile),
     });

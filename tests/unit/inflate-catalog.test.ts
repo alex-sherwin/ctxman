@@ -60,7 +60,7 @@ import {
   itemKindOf,
   materialDef,
   materialDescription,
-  materialDest,
+  materialDests,
   materialLabel,
   materialsFor,
   mdKey,
@@ -77,7 +77,7 @@ import type { InflateTarget, ItemKind, ModeId } from '../../src/lib/inflate/cata
 
 describe('TARGETS (spec 4.1)', () => {
   it('lists the targets in order', () => {
-    expect([...INFLATE_TARGETS]).toEqual(['claude-code', 'codex', 'generic']);
+    expect([...INFLATE_TARGETS]).toEqual(['claude-code', 'codex', 'codex-claude', 'generic']);
     expect(Object.keys(TARGETS)).toEqual([...INFLATE_TARGETS]);
     expect(isInflateTarget('codex')).toBe(true);
     expect(isInflateTarget('vim')).toBe(false);
@@ -89,7 +89,7 @@ describe('TARGETS (spec 4.1)', () => {
       id: 'claude-code',
       label: 'Claude Code',
       sessionLine: 'Prepared by ctxman for a Claude Code session.',
-      skillsDir: '.claude/skills',
+      skillsDirs: ['.claude/skills'],
       instructionsFile: 'AGENTS.md',
       skillsLine:
         'Skills go in `.claude/skills/<name>/`; project-wide instructions belong in `AGENTS.md`.',
@@ -99,17 +99,21 @@ describe('TARGETS (spec 4.1)', () => {
       id: 'codex',
       label: 'Codex',
       sessionLine: 'Prepared by ctxman for a Codex session.',
-      skillsDir: '.agents/skills',
+      skillsDirs: ['.agents/skills'],
       instructionsFile: 'AGENTS.md',
       skillsLine:
         'Skills go in `.agents/skills/<name>/`; project-wide instructions belong in `AGENTS.md`.',
       skillsIntro: 'Installed in `.agents/skills/`, where Codex discovers them.',
     });
+    expect(TARGETS['codex-claude']).toMatchObject({
+      label: 'Codex + Claude',
+      skillsDirs: ['.agents/skills', '.claude/skills'],
+    });
     expect(TARGETS.generic).toMatchObject({
       id: 'generic',
       label: 'Generic agent',
       sessionLine: 'Prepared by ctxman for an AI coding agent.',
-      skillsDir: '.agents/skills',
+      skillsDirs: ['.agents/skills'],
       instructionsFile: null,
       skillsLine: null,
       skillsIntro: 'Installed in `.agents/skills/`.',
@@ -387,28 +391,28 @@ describe('modes per placement (plans/INFLATE_V3_PLAN.md §3.3)', () => {
   });
 
   it('defaultModeFor(kind, target, placed): the first placed mode; summary, pointer and describe', () => {
-    const placed: Record<ItemKind, [ModeId, ModeId, ModeId]> = {
-      kb: ['summary', 'summary', 'summary'],
-      rca: ['summary', 'summary', 'summary'],
-      idea: ['summary', 'summary', 'summary'],
-      task: ['summary', 'summary', 'summary'],
-      bug: ['summary', 'summary', 'summary'],
-      feature: ['summary', 'summary', 'summary'],
-      project: ['summary', 'summary', 'summary'],
-      skill: ['pointer', 'pointer', 'pointer'],
-      'local-repo': ['describe', 'describe', 'describe'],
-      'local-folder': ['describe', 'describe', 'describe'],
-      'remote-repo': ['describe', 'describe', 'describe'],
-      'remote-skill': ['describe', 'describe', 'describe'],
-      snippet: ['inline', 'inline', 'inline'],
+    const placed: Record<ItemKind, ModeId> = {
+      kb: 'summary',
+      rca: 'summary',
+      idea: 'summary',
+      task: 'summary',
+      bug: 'summary',
+      feature: 'summary',
+      project: 'summary',
+      skill: 'pointer',
+      'local-repo': 'describe',
+      'local-folder': 'describe',
+      'remote-repo': 'describe',
+      'remote-skill': 'describe',
+      snippet: 'inline',
     };
     for (const kind of ITEM_KINDS) {
-      INFLATE_TARGETS.forEach((target, i) => {
+      for (const target of INFLATE_TARGETS) {
         const mode = defaultModeFor(kind, target, true);
-        expect(mode, `${kind}/${target}`).toBe(placed[kind][i]);
+        expect(mode, `${kind}/${target}`).toBe(placed[kind]);
         expect(modesForPlacement(kind, true)[0]?.id, `${kind}/${target}`).toBe(mode);
         expect(isModeForPlacement(kind, mode, true)).toBe(true);
-      });
+      }
     }
   });
 });
@@ -1088,65 +1092,69 @@ describe('materials (plans/INFLATE_V2_SPEC.md §3)', () => {
     expect(remoteSkillDirName('s', `x/${'a'.repeat(65)}`)).toBe('s');
   });
 
-  it('materialDest per kind and target (posix, relative to the working directory)', () => {
-    expect(materialDest('kb', 'kb', 'ctxman', 'claude-code')).toBe('kb/ctxman');
-    expect(materialDest('task', 'task', 'write-agents-md', 'generic')).toBe('task/write-agents-md');
-    expect(materialDest('skill', 'skill', 'okf-authoring', 'claude-code')).toBe(
+  it('materialDests per kind and target (posix, relative to the working directory)', () => {
+    expect(materialDests('kb', 'kb', 'ctxman', 'claude-code')).toEqual(['kb/ctxman']);
+    expect(materialDests('task', 'task', 'write-agents-md', 'generic')).toEqual([
+      'task/write-agents-md',
+    ]);
+    expect(materialDests('skill', 'skill', 'okf-authoring', 'claude-code')).toEqual([
       '.claude/skills/okf-authoring',
-    );
-    expect(materialDest('skill', 'skill', 'okf-authoring', 'codex')).toBe(
+    ]);
+    expect(materialDests('skill', 'skill', 'okf-authoring', 'codex')).toEqual([
       '.agents/skills/okf-authoring',
-    );
-    expect(materialDest('skill', 'skill', 'okf-authoring', 'generic')).toBe(
+    ]);
+    expect(materialDests('skill', 'skill', 'okf-authoring', 'generic')).toEqual([
       '.agents/skills/okf-authoring',
-    );
-    expect(materialDest('local-repo', 'reference', 'blasto', 'claude-code')).toBe('repos/blasto');
-    expect(materialDest('local-folder', 'reference', 'notes', 'codex')).toBe('folders/notes');
-    expect(materialDest('remote-repo', 'reference', 'astro-docs', 'codex')).toBe(
+    ]);
+    expect(materialDests('local-repo', 'reference', 'blasto', 'claude-code')).toEqual([
+      'repos/blasto',
+    ]);
+    expect(materialDests('local-folder', 'reference', 'notes', 'codex')).toEqual(['folders/notes']);
+    expect(materialDests('remote-repo', 'reference', 'astro-docs', 'codex')).toEqual([
       'repos/astro-docs',
-    );
+    ]);
     expect(
-      materialDest(
+      materialDests(
         'remote-skill',
         'reference',
         'anthropic-skills',
         'claude-code',
         'skills/skill-creator',
       ),
-    ).toBe('.claude/skills/skill-creator');
-    expect(materialDest('remote-skill', 'reference', 'ksa-modding', 'codex', null)).toBe(
+    ).toEqual(['.claude/skills/skill-creator']);
+    expect(materialDests('remote-skill', 'reference', 'ksa-modding', 'codex', null)).toEqual([
       '.agents/skills/ksa-modding',
-    );
-    expect(materialDest('remote-skill', 'reference', 'anthropic-skills', 'codex', 'Bad Name')).toBe(
-      '.agents/skills/anthropic-skills',
-    );
+    ]);
+    expect(
+      materialDests('remote-skill', 'reference', 'anthropic-skills', 'codex', 'Bad Name'),
+    ).toEqual(['.agents/skills/anthropic-skills']);
   });
 
-  it('materialDest uses the reference folder (itemDirName) for repositories and folders only', () => {
+  it('materialDests uses the reference folder (itemDirName) for repositories and folders only', () => {
     expect(itemDirName('blasto')).toBe('blasto');
     expect(itemDirName('blasto', null)).toBe('blasto');
     expect(itemDirName('blasto', '')).toBe('blasto');
     expect(itemDirName('blasto', 'Blasto.git')).toBe('Blasto.git');
-    expect(materialDest('local-repo', 'reference', 'blasto', 'codex', null, 'blasto-main')).toBe(
-      'repos/blasto-main',
-    );
-    expect(materialDest('remote-repo', 'reference', 'astro-docs', 'codex', 'docs', 'docs')).toBe(
-      'repos/docs',
-    );
-    expect(materialDest('local-folder', 'reference', 'notes', 'codex', null, 'Notes')).toBe(
+    expect(
+      materialDests('local-repo', 'reference', 'blasto', 'codex', null, 'blasto-main'),
+    ).toEqual(['repos/blasto-main']);
+    expect(
+      materialDests('remote-repo', 'reference', 'astro-docs', 'codex', 'docs', 'docs'),
+    ).toEqual(['repos/docs']);
+    expect(materialDests('local-folder', 'reference', 'notes', 'codex', null, 'Notes')).toEqual([
       'folders/Notes',
-    );
+    ]);
     // a remote skill keeps its skill folder name
-    expect(materialDest('remote-skill', 'reference', 'ksa-modding', 'codex', null, 'other')).toBe(
-      '.agents/skills/ksa-modding',
-    );
+    expect(
+      materialDests('remote-skill', 'reference', 'ksa-modding', 'codex', null, 'other'),
+    ).toEqual(['.agents/skills/ksa-modding']);
   });
 
   it('remote skillName overrides both the reference slug and subpath for every target', () => {
-    for (const target of ['claude-code', 'codex', 'generic'] as const) {
+    for (const target of INFLATE_TARGETS) {
       for (const subpath of [undefined, 'skills/source-folder']) {
         expect(
-          materialDest(
+          materialDests(
             'remote-skill',
             'reference',
             'repo',
@@ -1155,7 +1163,11 @@ describe('materials (plans/INFLATE_V2_SPEC.md §3)', () => {
             undefined,
             'actual-skill',
           ),
-        ).toBe(`${target === 'claude-code' ? '.claude' : '.agents'}/skills/actual-skill`);
+        ).toEqual(
+          target === 'codex-claude'
+            ? ['.agents/skills/actual-skill', '.claude/skills/actual-skill']
+            : [`${target === 'claude-code' ? '.claude' : '.agents'}/skills/actual-skill`],
+        );
       }
     }
   });

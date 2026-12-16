@@ -516,8 +516,14 @@ test.describe('composition edits', () => {
     // A symlinked skill is listed with a link in either target: the placement decides, not the target.
     await expect(skill.getByTestId('inflate-segment-mode')).toContainText('Link');
 
-    // Document only: nothing is placed, so the skill is installed by commands for Claude Code and only
-    // pointed at for a generic agent.
+    await page.getByTestId('inflate-target').click();
+    await page.getByRole('option', { name: 'Codex + Claude', exact: true }).click();
+    await expect(skill.getByTestId('inflate-segment-dest')).toHaveText(
+      '.agents/skills/ctxman-add-entry · .claude/skills/ctxman-add-entry',
+    );
+    await saveRecipe(page);
+    expect(readRecipeYaml(name).target).toBe('codex-claude');
+
     await page.getByTestId('inflate-output-clear').click();
     await expect(skill.getByTestId('inflate-segment-mode')).toContainText('Install');
 

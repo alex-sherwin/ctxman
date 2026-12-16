@@ -420,6 +420,99 @@ describe.skipIf(!HAS_GIT)('plan and execute the seed into a temp directory', () 
     };
   }
 
+  it('installs skills for Codex and Claude, links both locations, and reconciles them on a target change', async () => {
+    const remoteSkill =
+      '---\nname: remote-skill\ndescription: A remote skill.\n---\n\nRemote steps.\n';
+    const repo = docsRepo();
+    writeFileSync(path.join(repo, 'SKILL.md'), remoteSkill);
+    git(repo, 'add', 'SKILL.md');
+    git(repo, 'commit', '-qm', 'add skill');
+    mapGithubTo(repo);
+    const { work, plan, sources } = setup({
+      'reference/remote.yaml': `name: remote\ndescription: A git skill.\ntype: remote-skill\nuri: https://github.com/withastro/docs.git\nskillName: remote-skill\nowner: me\n`,
+      'skill/okf-authoring/SKILL.md':
+        '---\nname: okf-authoring\ndescription: Author OKF bundles.\n---\n\nFollow [the steps](references/steps.md).\n',
+      'skill/okf-authoring/references/steps.md': 'Skill steps.\n',
+    });
+    const recipe = seedRecipe({
+      target: 'codex-claude',
+      contexts: [],
+      items: [
+        { dataset: 'skill', slug: 'okf-authoring' },
+        { dataset: 'skill', slug: 'ctxman-add-entry' },
+        { dataset: 'reference', slug: 'remote' },
+      ],
+      overrides: [
+        { key: 'skill/okf-authoring', mode: 'inline' },
+        { key: 'skill/ctxman-add-entry', material: 'copy', options: { eager: true } },
+      ],
+      order: [],
+    });
+    const single = await inflateRecipe({ ...recipe, output: undefined }, sources, NOW);
+    for (const dir of ['.agents/skills', '.claude/skills']) {
+      expect(single.markdown).toContain(` ${dir}/ctxman-add-entry\n`);
+      expect(single.markdown).toContain(`${dir}/remote-skill`);
+    }
+    expect(single.markdown.match(/git clone --depth 1/g)).toHaveLength(1);
+
+    const planned = await plan({ primary: null }, recipe);
+    expect(
+      planned.document.manifest.segments.find((s) => s.key === 'skill/okf-authoring'),
+    ).toMatchObject({
+      dest: '.agents/skills/okf-authoring',
+      additionalDests: ['.claude/skills/okf-authoring'],
+    });
+    expect(planned.steps.filter((step) => step.kind === 'gitClone')).toHaveLength(1);
+    expect(
+      planned.steps.filter((step) => step.kind === 'placeSkill').map((step) => step.path),
+    ).toEqual(['.agents/skills/remote-skill', '.claude/skills/remote-skill']);
+    const first = await runPlanned(planned);
+    expect(first.results.filter((r) => r.status === 'failed')).toEqual([]);
+    const context = readFileSync(path.join(work, 'AGENTS.md'), 'utf8');
+    const ignored = readFileSync(path.join(work, '.gitignore'), 'utf8');
+    for (const dir of ['.agents/skills', '.claude/skills']) {
+      expect(lstatSync(path.join(work, dir, 'okf-authoring')).isSymbolicLink()).toBe(true);
+      expect(lstatSync(path.join(work, dir, 'ctxman-add-entry')).isDirectory()).toBe(true);
+      expect(readFileSync(path.join(work, dir, 'remote-skill', 'SKILL.md'), 'utf8')).toBe(
+        remoteSkill,
+      );
+      expect(context).toContain(`](${dir}/okf-authoring/SKILL.md)`);
+      expect(context).toContain(`](${dir}/okf-authoring/references/steps.md)`);
+      expect(context).toContain(`\`${dir}/ctxman-add-entry/SKILL.md\``);
+      expect(context).toContain(`](${dir}/remote-skill/)`);
+      expect(ignored).toContain(`/${dir}/okf-authoring\n`);
+    }
+    expect(context).toContain('Equivalent skill paths');
+
+    const singleTarget = await plan({ primary: null }, { ...recipe, target: 'codex' });
+    expect(singleTarget.dirState?.hasManifest).toBe(true);
+    const rerun = await runPlanned(singleTarget);
+    expect(rerun.results.filter((r) => r.status === 'failed')).toEqual([]);
+    expect(existsSync(path.join(work, '.claude/skills/remote-skill'))).toBe(false);
+    expect(existsSync(path.join(work, '.agents/skills/remote-skill'))).toBe(true);
+  });
+
+  it('reports a partial skill install and links the installed path when the other path is occupied', async () => {
+    const { work, plan } = setup();
+    const occupied = path.join(work, '.agents/skills/okf-authoring');
+    mkdirSync(occupied, { recursive: true });
+    writeFileSync(path.join(occupied, 'SKILL.md'), 'existing skill');
+    const recipe = seedRecipe({
+      target: 'codex-claude',
+      contexts: [],
+      items: [{ dataset: 'skill', slug: 'okf-authoring' }],
+      overrides: [],
+      order: [],
+    });
+    const result = await runPlanned(await plan({ allowNonEmpty: true, primary: null }, recipe));
+    expect(result.status['skill:skill/okf-authoring']).toBe('failed');
+    const context = readFileSync(path.join(work, 'AGENTS.md'), 'utf8');
+    expect(context).toContain('Some skill placements failed.');
+    expect(context).toContain('](.claude/skills/okf-authoring/SKILL.md)');
+    expect(context).not.toContain('](.agents/skills/okf-authoring/SKILL.md)');
+    expect(readFileSync(path.join(occupied, 'SKILL.md'), 'utf8')).toBe('existing skill');
+  });
+
   it('places every kind of material, writes relative context, stubs and manifest, and is idempotent', async () => {
     mapGithubTo(docsRepo());
     const { dataDir, work, plan } = setup();

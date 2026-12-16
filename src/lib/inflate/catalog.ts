@@ -29,17 +29,16 @@ export function inlineCode(s: string): string {
 
 // ---------------------------------------------------------------- targets
 
-export const INFLATE_TARGETS = ['claude-code', 'codex', 'generic'] as const;
+export const INFLATE_TARGETS = ['claude-code', 'codex', 'codex-claude', 'generic'] as const;
 export type InflateTarget = (typeof INFLATE_TARGETS)[number];
 
 export interface TargetDef {
   id: InflateTarget;
-  /** 'Claude Code' | 'Codex' | 'Generic agent' */
   label: string;
   /** Header line 1 (spec §6.3). */
   sessionLine: string;
-  /** '.claude/skills' | '.agents/skills' | '.agents/skills' */
-  skillsDir: string;
+  /** Posix paths from the project root, in display order. */
+  skillsDirs: readonly [string, ...string[]];
   /** 'AGENTS.md' (claude-code, codex: both read it) | null */
   instructionsFile: string | null;
   /** Header line 3; null = omitted. */
@@ -47,7 +46,7 @@ export interface TargetDef {
   /** Working-directory document: the sentence under `## Skills` (plans/INFLATE_V2_SPEC.md §3). */
   skillsIntro: string;
   /** Sentence that makes the agent load `abs` up front (option `eager`). */
-  eagerClause(abs: string): string;
+  eagerClause(path: string, ...alternatePaths: string[]): string;
 }
 
 export const TARGETS: Readonly<Record<InflateTarget, TargetDef>> = {
@@ -55,7 +54,7 @@ export const TARGETS: Readonly<Record<InflateTarget, TargetDef>> = {
     id: 'claude-code',
     label: 'Claude Code',
     sessionLine: 'Prepared by ctxman for a Claude Code session.',
-    skillsDir: '.claude/skills',
+    skillsDirs: ['.claude/skills'],
     instructionsFile: 'AGENTS.md',
     skillsLine:
       'Skills go in `.claude/skills/<name>/`; project-wide instructions belong in `AGENTS.md`.',
@@ -67,18 +66,31 @@ export const TARGETS: Readonly<Record<InflateTarget, TargetDef>> = {
     id: 'codex',
     label: 'Codex',
     sessionLine: 'Prepared by ctxman for a Codex session.',
-    skillsDir: '.agents/skills',
+    skillsDirs: ['.agents/skills'],
     instructionsFile: 'AGENTS.md',
     skillsLine:
       'Skills go in `.agents/skills/<name>/`; project-wide instructions belong in `AGENTS.md`.',
     skillsIntro: 'Installed in `.agents/skills/`, where Codex discovers them.',
     eagerClause: (abs) => `Read ${inlineCode(abs)} before starting.`,
   },
+  'codex-claude': {
+    id: 'codex-claude',
+    label: 'Codex + Claude',
+    sessionLine: 'Prepared by ctxman for Codex and Claude Code sessions.',
+    skillsDirs: ['.agents/skills', '.claude/skills'],
+    instructionsFile: 'AGENTS.md',
+    skillsLine:
+      'Put each skill in `.agents/skills/<name>/` for Codex and `.claude/skills/<name>/` for Claude Code. Project-wide instructions belong in `AGENTS.md`.',
+    skillsIntro:
+      'Codex discovers skills in `.agents/skills/`. Claude Code discovers skills in `.claude/skills/`.',
+    eagerClause: (path, ...alternates) =>
+      `Read ${[path, ...alternates].map(inlineCode).join(' or ')} before starting.`,
+  },
   generic: {
     id: 'generic',
     label: 'Generic agent',
     sessionLine: 'Prepared by ctxman for an AI coding agent.',
-    skillsDir: '.agents/skills',
+    skillsDirs: ['.agents/skills'],
     instructionsFile: null,
     skillsLine: null,
     skillsIntro: 'Installed in `.agents/skills/`.',
@@ -1029,7 +1041,7 @@ export function remoteSkillDirName(
  * `folders/<name>` · remote-skill `<skillsDir>/<remoteSkillDirName>`; `<name>` = `itemDirName(slug, folder)`, the
  * reference's optional `folder`, else the slug. Remote skills use `skillName` when set, else the existing subpath/slug default.
  */
-export function materialDest(
+export function materialDests(
   kind: ItemKind,
   dataset: LinkableDatasetId,
   slug: string,
@@ -1037,21 +1049,23 @@ export function materialDest(
   subpath?: string | null,
   folder?: string | null,
   skillName?: string,
-): string {
+): string[] {
   switch (familyOf(kind)) {
     case 'okf':
-      return `${dataset}/${slug}`;
+      return [`${dataset}/${slug}`];
     case 'skill':
-      return `${TARGETS[target].skillsDir}/${slug}`;
+      return TARGETS[target].skillsDirs.map((dir) => `${dir}/${slug}`);
     case 'local-repo':
     case 'remote-repo':
-      return `${REPOS_DIR}/${itemDirName(slug, folder)}`;
+      return [`${REPOS_DIR}/${itemDirName(slug, folder)}`];
     case 'local-folder':
-      return `${FOLDERS_DIR}/${itemDirName(slug, folder)}`;
-    case 'remote-skill':
-      return `${TARGETS[target].skillsDir}/${remoteSkillDirName(slug, subpath, skillName)}`;
+      return [`${FOLDERS_DIR}/${itemDirName(slug, folder)}`];
+    case 'remote-skill': {
+      const name = remoteSkillDirName(slug, subpath, skillName);
+      return TARGETS[target].skillsDirs.map((dir) => `${dir}/${name}`);
+    }
     case 'snippet':
       // never placed (its only material is `none`); a stable path keeps the switch exhaustive
-      return `snippet/${slug}`;
+      return [`snippet/${slug}`];
   }
 }

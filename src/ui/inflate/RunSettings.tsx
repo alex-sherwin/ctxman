@@ -166,7 +166,11 @@ function RunItem({ seg }: { seg: ItemSegment }) {
       <div className="cx-run__itemhead">
         <DatasetBadge dataset={seg.dataset} />
         <span className="ck-entryline__title cx-truncate">{seg.title}</span>
-        {dest !== undefined && <code className="cx-seg__dest cx-truncate">{dest}</code>}
+        {dest !== undefined && (
+          <code className="cx-seg__dest cx-truncate" title={dest}>
+            {dest}
+          </code>
+        )}
       </div>
       <div className="cx-run__itemctl">
         <span className="cx-seg__optlabel">Place</span>

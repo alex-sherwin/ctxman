@@ -86,7 +86,7 @@ export const $dirPlan = atom<DirPlanState>({ status: 'idle', result: null });
 export const $destByKey = computed($dirPlan, (p): ReadonlyMap<string, string> => {
   const out = new Map<string, string>();
   for (const s of p.result?.document.manifest.segments ?? []) {
-    if (s.dest !== undefined) out.set(s.key, s.dest);
+    if (s.dest !== undefined) out.set(s.key, [s.dest, ...(s.additionalDests ?? [])].join(' · '));
   }
   return out;
 });

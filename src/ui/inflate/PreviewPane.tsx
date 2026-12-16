@@ -148,7 +148,9 @@ function ManifestTable({ manifest }: { manifest: InflateManifest }) {
                       : materialLabel(s.kind, s.material, references.get(s.key)?.uriKind)}
                   </span>
                   {s.dest !== undefined && (
-                    <code className="cx-manifest__key cx-manifest__dest cx-subtle">{s.dest}</code>
+                    <code className="cx-manifest__key cx-manifest__dest cx-subtle">
+                      {[s.dest, ...(s.additionalDests ?? [])].join(' · ')}
+                    </code>
                   )}
                 </Cell>
               ) : null}

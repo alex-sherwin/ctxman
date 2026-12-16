@@ -1459,6 +1459,7 @@
       "enum": [
         "claude-code",
         "codex",
+        "codex-claude",
         "generic"
       ]
     }

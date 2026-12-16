@@ -138,6 +138,8 @@ interface LinkContext {
   fromRel: string;
   files: ReadonlyMap<string, string>;
   targets: Readonly<Record<string, EntryRef | null>>;
+  /** Other installed locations for a resolved skill path. */
+  alternatePaths?: (path: string) => readonly string[];
   /**
    * Called once per link that cannot be resolved, in document order:
    * a `ctxman:` link that is malformed or whose target entry does not exist, a bundle link to a file the
@@ -168,6 +170,7 @@ export function rewriteLinks(body: string, ctx: LinkContext): string {
 
   let out = body;
   const unresolved: { destination: string; reason: UnresolvedReason }[] = [];
+  const skillPaths = new Map<string, string[]>();
   for (const { start, end, destination } of found) {
     const wrapped = destination.startsWith('<');
     const d = wrapped ? destination.slice(1, -1) : destination;
@@ -179,12 +182,27 @@ export function rewriteLinks(body: string, ctx: LinkContext): string {
     }
     const hash = d.indexOf('#');
     const fragment = hash === -1 ? '' : d.slice(hash + 1);
-    const next = resolved.abs + (fragment === '' ? '' : `#${fragment}`);
+    const suffix = fragment === '' ? '' : `#${fragment}`;
+    const next = resolved.abs + suffix;
     out = out.slice(0, start) + (/[\s()<>]/.test(next) ? `<${next}>` : next) + out.slice(end);
+    const alternates = ctx.alternatePaths?.(resolved.abs) ?? [];
+    if (alternates.length > 0)
+      skillPaths.set(
+        next,
+        alternates.map((path) => path + suffix),
+      );
   }
   // `found` is walked back to front (offsets stay valid while the text changes); report front to back.
   for (const { destination, reason } of unresolved.reverse())
     ctx.onUnresolved?.(destination, reason);
+  if (skillPaths.size > 0) {
+    const rows = [...skillPaths]
+      .reverse()
+      .map(
+        ([path, alternates]) => `- ${[path, ...alternates].map((p) => pathLink(p)).join(' or ')}`,
+      );
+    out = `${out.trimEnd()}\n\nEquivalent skill paths\n\n${rows.join('\n')}`;
+  }
   return out;
 }
 

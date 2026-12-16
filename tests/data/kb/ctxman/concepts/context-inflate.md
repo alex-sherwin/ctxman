@@ -1,7 +1,7 @@
 ---
 type: Concept
 title: Context inflate
-description: How recipes turn contexts and extra items into one markdown document, or into a working directory (items symlinked, copied, cloned or downloaded, plus an AGENTS.md context file that links to them) for Claude Code, Codex or a generic agent, including the Place / In AGENTS.md model, Editable repositories, modes, materials, targets, runs, safety rules and API.
+description: How recipes turn contexts and extra items into one markdown document, or into a working directory (items symlinked, copied, cloned or downloaded, plus an AGENTS.md context file that links to them) for Claude Code, Codex, both together, or a generic agent, including the Place / In AGENTS.md model, Editable repositories, modes, materials, targets, runs, safety rules and API.
 tags: [inflate, recipe, context, agents, working-directory]
 generated:
   by: claude-code/ctxman-inflate-v3-docs
@@ -75,7 +75,7 @@ order:
 | --- | --- |
 | `name`, `description` | Required. `name` equals the file stem and cannot be changed after creation. |
 | `tags` | Optional; written only when non-empty. |
-| `target` | `claude-code` (default), `codex` or `generic`. |
+| `target` | `claude-code` (default), `codex`, `codex-claude` or `generic`. |
 | `layout` | `grouped` (default; one `##` section per context) or `flat` (items only). |
 | `output` | Optional working directory settings, see below. Absent means "document only". |
 | `preamble` | Markdown placed verbatim at the top of the document, below the header. |
@@ -149,7 +149,7 @@ What each mode writes:
 | `inline-bundle` | `index.md` (the entry), then every concept file under its own heading, in `index.md` order, then non-markdown files as a path list. |
 | `summary` | Not placed: meta line plus the description. Placed ("Summary + links"): the description and a `Files:` line with relative links to the bundle's concept files (at most 20, then "and N more in" the folder link); nothing is inlined. |
 | `pointer` (okf) | One line with the description and the path to read (a link when placed). |
-| `install` (skill) | Not placed only: a shell block that copies (or symlinks) the skill folder into the target's skills directory. |
+| `install` (skill) | Not placed only: a shell block that copies (or symlinks) the skill folder into each of the target's skills directories. |
 | `pointer` (skill) | Not placed: description plus the `SKILL.md` path. Placed ("Link"): the description; the facts line links `<skillsDir>/<slug>/SKILL.md`, which the harness discovers by itself. |
 | `inline` (skill) | `SKILL.md` body plus a list of the skill's other files. |
 | `describe` | Description and where the thing is (path or URI). |
@@ -195,7 +195,7 @@ The material of an item is independent of its mode, and it comes first: it decid
 
 A snippet has nothing to place, so the UI shows no Place control for it, the run settings do not list it, and it never counts as "not placed" (neither in the placement summary nor in the `## Placement` legend).
 
-The defaults are the same for every target (the target only decides `<skillsDir>`): knowledge, skills, local repositories and local folders are symlinked, remote repositories and remote skills are fetched. `install` of a remote skill is labelled by the URI kind (Clone, Download, or "Clone or download" while the kind is unknown). Don't place means nothing is placed and the context file points at the original path or URI.
+The defaults are the same for every target (the target decides where each skill goes): knowledge, skills, local repositories and local folders are symlinked, remote repositories and remote skills are fetched. `install` of a remote skill is labelled by the URI kind (Clone, Download, or "Clone or download" while the kind is unknown). Don't place means nothing is placed and the context file points at the original path or URI.
 
 * **Symlink** links the folder to the original (a ctxman entry, a ctxman skill folder, the repository root or the local folder; on Windows a junction). Edits through the link change the source, and a re-run leaves it `unchanged`.
 * **Copy** is a snapshot made through a temporary sibling and a rename, so files removed from the source disappear on the next run (it is `replaced` every run). `.git`, `node_modules` and `.DS_Store` are not copied, so a copied repository has no history and can be neither primary nor editable.
@@ -209,16 +209,18 @@ A material that cannot be placed is demoted to `none` with a warning and nothing
 
 ## Targets
 
-| | `claude-code` | `codex` | `generic` |
-| --- | --- | --- | --- |
-| Label | Claude Code | Codex | Generic agent |
-| Skills directory | `.claude/skills` | `.agents/skills` | `.agents/skills` |
-| Instructions file named in the header | `AGENTS.md` | `AGENTS.md` | none (no skills line) |
-| `eager` pointer | `Read it before starting: @/abs/path` | ``Read `/abs/path` before starting.`` | same as codex |
-| Default skill mode (not placed) | `install` | `install` | `pointer` |
-| Default remote-skill mode (not placed) | `install` | `install` | `describe` |
+| | `claude-code` | `codex` | `codex-claude` | `generic` |
+| --- | --- | --- | --- | --- |
+| Label | Claude Code | Codex | Codex + Claude | Generic agent |
+| Skills directories | `.claude/skills` | `.agents/skills` | `.agents/skills` and `.claude/skills` | `.agents/skills` |
+| Instructions file named in the header | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | none (no skills line) |
+| `eager` pointer | `Read it before starting: @/abs/path` | ``Read `/abs/path` before starting.`` | Explicit read instruction with both paths for a placed skill | same as codex |
+| Default skill mode (not placed) | `install` | `install` | `install` | `pointer` |
+| Default remote-skill mode (not placed) | `install` | `install` | `install` | `describe` |
 
-Everything else is identical across targets, the stubs too: `.gitignore` by default, an `AGENTS.md` stub only when the context file has another name, and never a `CLAUDE.md` (Claude Code reads `AGENTS.md` itself). A placed skill (`pointer`) and a placed remote skill (`describe`) have the same default in every target. Only an `eager` pointer uses the bare `@path` form, because Claude Code loads a file the moment it sees `@path`; every other path is in backticks (or, in a working-directory document, a markdown link whose text is the backticked path), which suppresses that expansion.
+**Codex + Claude** places local and remote skills in both locations for a shared working directory. Local skills use the chosen Symlink or Copy material at each path. Inflate fetches each remote skill once and installs it in both locations. The shared context links both locations, and document-only install commands show how to populate both directories. If one placement fails, the run reports it and the context links the successful placement.
+
+The stubs are the same across targets: `.gitignore` by default, an `AGENTS.md` stub only when the context file has another name, and never a `CLAUDE.md` (Claude Code reads `AGENTS.md` itself). A placed skill (`pointer`) and a placed remote skill (`describe`) have the same default in every target. Only an `eager` pointer uses the bare `@path` form, because Claude Code loads a file the moment it sees `@path`; every other path is in backticks (or, in a working-directory document, a markdown link whose text is the backticked path), which suppresses that expansion.
 
 ## Output format
 
@@ -271,7 +273,7 @@ Details:
 * Resolved links: with `rewriteLinks`, `/concepts/x.md`, relative `./x.md` and `ctxman:` links become file paths (the link text stays), so the agent can open them directly. Links inside code are untouched and unresolvable targets are left as written.
 * Shell commands quote every value, fenced blocks grow their fence when the content contains backticks, clones go to `repos/<name>` (the `cloneDir` option; the commands say to keep its top folder out of version control) and `.ctxman/tmp/` is the scratch directory of remote skill installs.
 * When the document lists a local or remote repository, the header adds one line: run git, build and test commands of a repository from that repository's own directory.
-* The manifest returned with the document lists every segment with key, kind, mode, options, `via`, source path, bytes and status (`included`, `excluded`, `missing`, `invalid`), plus counts, contexts, total bytes and de-duplicated warnings. Warning codes: `context-missing`, `context-invalid`, `item-missing`, `item-invalid`, `mode-invalid`, `override-stale`, `path-missing`, `file-unreadable`, `unresolved-link` and `large-output` (over 512 KB), and for working directories `material-invalid`, `primary-invalid`, `dest-collision`, `source-missing`, `tool-missing`, `manifest-unreadable`, `manifest-other-recipe`, `context-file-edited` and `context-file-exists` (the dry run: the context file is there and the run will refuse it, see Context file and stubs). With a directory the manifest also has `output` (`dir`, `contextFile`, `primary`) and each placed item has `material` and `dest`.
+* The manifest returned with the document lists every segment with key, kind, mode, options, `via`, source path, bytes and status (`included`, `excluded`, `missing`, `invalid`), plus counts, contexts, total bytes and de-duplicated warnings. Warning codes: `context-missing`, `context-invalid`, `item-missing`, `item-invalid`, `mode-invalid`, `override-stale`, `path-missing`, `file-unreadable`, `unresolved-link` and `large-output` (over 512 KB), and for working directories `material-invalid`, `primary-invalid`, `dest-collision`, `source-missing`, `tool-missing`, `manifest-unreadable`, `manifest-other-recipe`, `context-file-edited` and `context-file-exists` (the dry run: the context file is there and the run will refuse it, see Context file and stubs). With a directory the manifest also has `output` (`dir`, `contextFile`, `primary`) and each placed item has `material` and `dest`. A skill in a combined target also has `additionalDests` for its other installed path.
 
 ### AGENTS.md, the context file (working directory)
 
@@ -283,7 +285,7 @@ Section order:
 
 1. Header: the title, the session line, a note that `<W>` is the working root (printed once, the only absolute path of the directory; "Links and paths below are relative to it"), the skills line, the `AGENTS.md` stub that points to the file (only with another context file name), and the line about running a repository's commands from its own directory when repositories are listed but none is placed.
 2. The preamble.
-3. `## Working directory map`: a `text` block listing the context file and stubs, then one group per folder (`repos/`, `folders/`, one per knowledge dataset, the skills directory) with what each entry is (`symlink`, `copy`, `git worktree[, at x | , new branch x from y | , detached HEAD]`, `git clone[, sparse][, at x | , new branch x from y]` (`at x` is true for a branch and for a tag, which git checks out detached; after a run a worktree that checked out an existing branch reads `existing branch x`, one that was already in place `branch x`), `cloned` / `downloaded` for a remote skill), a `primary` and an `editable` marker (read-only is the default and not repeated) and the first words of its description. When repositories or folders are placed, a **Where to work** paragraph follows the block: each repository is its own git work tree under `repos/<name>/` (folders under `folders/<name>/`), `cd` into the relevant one before running git, build or test commands, start a session from that folder when the work concerns only that repository, and the primary repository is the default place to start.
+3. `## Working directory map`: a `text` block listing the context file and stubs, then one group per folder (`repos/`, `folders/`, one per knowledge dataset, one per skills directory) with what each entry is (`symlink`, `copy`, `git worktree[, at x | , new branch x from y | , detached HEAD]`, `git clone[, sparse][, at x | , new branch x from y]` (`at x` is true for a branch and for a tag, which git checks out detached; after a run a worktree that checked out an existing branch reads `existing branch x`, one that was already in place `branch x`), `cloned` / `downloaded` for a remote skill), a `primary` and an `editable` marker (read-only is the default and not repeated) and the first words of its description. When repositories or folders are placed, a **Where to work** paragraph follows the block: each repository is its own git work tree under `repos/<name>/` (folders under `folders/<name>/`), `cd` into the relevant one before running git, build or test commands, start a session from that folder when the work concerns only that repository, and the primary repository is the default place to start.
 4. `## Placement`: a legend with one line per placement kind that occurs (**symlink**, **copy**, **git worktree**, **git clone** ("on a new work branch it only fetches" when one has a work branch), **downloaded** / **cloned** skill, **not placed**), what **editable** and **read-only** mean when a repository or folder is listed (the line names "repositories", "folders" or both), and a line saying that ctxman knowledge, work items and skills are the user's own notes (`owner` says whether a repository or remote skill is theirs).
 5. `## Primary repository` (only with a valid primary): title, link, key, `owner: me|not me`, `editable` or `read-only`; the description; `Source:` (symlink to a path, git worktree of a path, or git clone of a URI with `full history` or the depth, branch and sparse path); `Branch: work on branch X, created from Y` with a work branch (after a run: `(an existing branch)` when a worktree checked out a branch that was already there, no origin when the worktree was already in place); `Start in:` as a link when the reference has a subpath; and the closing line (`Work in <link> unless the task says otherwise.` or `Read it to answer the task; it is read-only.`).
 6. `## Repositories`: every other repository, placed or not, one bullet each: title, link (or `not cloned` / `not placed` with the URI or absolute link), the placement phrase, the work branch (`work on branch X, created from Y`) or what is checked out (`at x`, `detached HEAD`, as in the map), `owner`, `editable` or `read-only`, the description.

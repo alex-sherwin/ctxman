@@ -1100,37 +1100,53 @@ async function readIfFile(
   return { st: 'file', sha: sha256Of(await readFile(abs)) };
 }
 
-/** The materials map with `state` taken from the item's terminal step (`okf:` `skill:` `link:` `clone:`). */
+/** Resolve the output paths against the item's terminal steps. */
 function materialsFromResults(rt: Runtime): Record<string, MaterialView> {
   const byId = new Map(rt.results.map((r) => [r.id, r]));
   const out: Record<string, MaterialView> = {};
   for (const [key, view] of Object.entries(rt.ctx.materials)) {
-    const terminal = rt.steps.find(
-      (s) => s.key === key && /^(okf|skill|link|clone|worktree):/.test(s.id),
-    );
-    const result = terminal === undefined ? undefined : byId.get(terminal.id);
-    if (result === undefined) {
+    const terminal = rt.steps
+      .filter((s) => s.key === key && /^(okf|skill|link|clone|worktree):/.test(s.id))
+      .flatMap((step) => {
+        const result = byId.get(step.id);
+        return result === undefined ? [] : [{ path: step.path, result }];
+      });
+    if (terminal.length === 0) {
       out[key] = view;
       continue;
     }
-    const ok =
+    const success = (result: StepResult): boolean =>
       result.status === 'ok' ||
       result.status === 'unchanged' ||
       (result.status === 'skipped' && result.action === 'kept');
-    if (ok) {
-      out[key] = { ...view, ...rt.facts.get(key), state: 'ok' };
-      continue;
+    const [dest, ...additionalDests] = terminal
+      .filter(({ result }) => success(result))
+      .map((s) => s.path);
+    const failures = terminal.filter(({ result }) => !success(result));
+    const reasonFor = (result: StepResult): string => {
+      if (result.status === 'cancelled') return 'the run was cancelled';
+      if (result.status === 'skipped') {
+        const cause = rt.steps
+          .filter((s) => s.key === key)
+          .map((s) => byId.get(s.id))
+          .find((r) => r?.status === 'failed');
+        if (cause?.message) return cause.message;
+      }
+      return result.message ?? 'not placed';
+    };
+    const reason = failures
+      .map(({ path, result }) =>
+        terminal.length > 1 ? `${path}: ${reasonFor(result)}` : reasonFor(result),
+      )
+      .join('\n');
+    if (dest === undefined) {
+      out[key] = { ...view, state: 'failed', reason };
+    } else {
+      out[key] = { ...view, ...rt.facts.get(key), dest, state: 'ok' };
+      delete out[key].additionalDests;
+      if (additionalDests.length > 0) out[key].additionalDests = additionalDests;
+      if (reason !== '') out[key].reason = reason;
     }
-    let reason = result.message ?? 'not placed';
-    if (result.status === 'cancelled') reason = 'the run was cancelled';
-    else if (result.status === 'skipped') {
-      const cause = rt.steps
-        .filter((s) => s.key === key)
-        .map((s) => byId.get(s.id))
-        .find((r) => r?.status === 'failed');
-      if (cause?.message) reason = cause.message;
-    }
-    out[key] = { ...view, state: 'failed', reason };
   }
   return out;
 }
